@@ -1,7 +1,6 @@
 from pathlib import Path
-import py_compile, zipfile, textwrap, os
-
-out_dir = Path("/mnt/data/CropSaathi-AI")
+# Use Streamlit Cloud's writable temporary directory
+out_dir = Path("/tmp/cropsaathi_outputs")
 out_dir.mkdir(parents=True, exist_ok=True)
 
 app_code = r'''import os
