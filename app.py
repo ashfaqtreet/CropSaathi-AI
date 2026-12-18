@@ -1,324 +1,596 @@
-"""
-CropSaathi AI — AI-assisted crop image screening for Pakistani farmers.
+from pathlib import Path
+import py_compile, zipfile, textwrap, os
 
-Run locally:
-    pip install -r requirements.txt
-    streamlit run app.py
+out_dir = Path("/mnt/data/CropSaathi-AI")
+out_dir.mkdir(parents=True, exist_ok=True)
 
-Configure GROQ_API_KEY in .streamlit/secrets.toml or environment.
-The app sends the uploaded image to Groq for analysis. Images and chat history
-are held in Streamlit session state only; there is no database or permanent
-image storage.
-"""
-from __future__ import annotations
-
-import base64
+app_code = r'''import os
 import json
-import os
+import base64
 from io import BytesIO
-from typing import Any
+from typing import Any, Dict
 
 import streamlit as st
 from groq import Groq
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps
 
+# ------------------------------------------------------------
+# CropSaathi AI | Crop leaf screening and farmer support
+# ------------------------------------------------------------
 APP_TITLE = "CropSaathi AI"
-# Use a currently available Groq vision-capable model. Override in Secrets
-# if Groq changes model availability for your account.
 DEFAULT_VISION_MODEL = "qwen/qwen3.8-27b"
-DEFAULT_CHAT_MODEL = "llama-3.3-70b-versatile"
-MAX_IMAGE_MB = 8
+DEFAULT_CHAT_MODEL = "openai/gpt-oss-120b"
 
-LANGUAGES = {
-    "English": "English",
-    "اردو": "Urdu",
-    "Roman Urdu": "Roman Urdu",
-}
+st.set_page_config(
+    page_title=APP_TITLE,
+    page_icon="🌱",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
-SYSTEM_ANALYSIS = """You are CropSaathi AI, a cautious agricultural image-screening assistant
-supporting farmers in Pakistan. You are not a plant pathologist and cannot confirm
-a diagnosis from one photo. Analyse only visible evidence and clearly separate
-observations from hypotheses.
-
-Return valid JSON only, with this exact schema:
-{
- "crop": "possible crop or Unknown",
- "crop_support": "high/medium/low/unknown",
- "assessment": "possible disease / pest / nutrient issue / environmental stress / unclear",
- "possible_disease": "name or Not identified",
- "confidence": null,
- "confidence_note": "Explain whether this is a qualitative judgement; never invent a numeric probability",
- "observations": ["visible features only"],
- "possible_causes": ["plausible causes, clearly qualified"],
- "other_explanations": ["alternatives such as pest, nutrient, water, sun or herbicide stress"],
- "explanation": "plain-language explanation",
- "crop_impact": "possible effect if the suspected issue is present",
- "immediate_steps": ["low-risk practical steps"],
- "management_options": ["general integrated pest/disease management options"],
- "prevention": ["prevention and monitoring guidance"],
- "chemical_safety": "Do not name products, active ingredients or dosages unless verified for this exact crop, diagnosis and Pakistan registration; otherwise say consult local agriculture extension / qualified agronomist.",
- "when_to_escalate": ["when and whom to contact"],
- "image_quality": "adequate/limited/poor",
- "limitations": ["what cannot be concluded from this image"]
-}
-Rules:
-- confidence MUST be null. Do not manufacture a calibrated score.
-- If crop or disease is not supported by visible evidence, say Unknown / Not identified.
-- If image is blurry, distant, poorly lit, or not a plant, say so and avoid diagnosis.
-- Never recommend a pesticide brand, chemical dose, tank mix, or off-label use.
-- Prefer safe steps: isolate affected plants if practical, avoid overhead watering
-  when leaf wetness is worsening disease, remove heavily affected material only
-  when appropriate, clean tools, improve airflow, monitor spread. Do not state
-  these are universally suitable; qualify them by crop and situation.
-- Do not assume a disease is present just because a leaf has spots.
-"""
-
-SYSTEM_CHAT = """You are CropSaathi AI, a cautious agricultural helper for Pakistani farmers.
-Use the current conversation and the supplied image assessment as context. Answer
-in the language requested by the user (English, Urdu script, or Roman Urdu), using
-simple farmer-friendly wording. Distinguish visible facts from possibilities.
-Do not invent pesticide names, registration status, dosages, or guaranteed cures.
-Do not diagnose with certainty from a photo. For chemical treatment, advise the
-farmer to consult the local agriculture extension office or qualified agronomist
-and follow the current Pakistan label/registration. If details are essential,
-ask a short clarifying question (crop, location, plant age, spread, recent weather).
-"""
-
-def get_secret(name: str, default: str = "") -> str:
-    try:
-        value = st.secrets.get(name, default)
-        if value:
-            return str(value)
-    except Exception:
-        pass
-    return os.getenv(name, default)
-
-def get_client() -> Groq | None:
-    key = get_secret("GROQ_API_KEY")
-    if not key:
-        return None
-    return Groq(api_key=key)
-
-def image_to_data_url(image: Image.Image, max_side: int = 1600) -> str:
-    """Resize and JPEG-encode image to reduce upload payload size."""
-    img = image.convert("RGB")
-    img.thumbnail((max_side, max_side))
-    buffer = BytesIO()
-    img.save(buffer, format="JPEG", quality=88, optimize=True)
-    encoded = base64.b64encode(buffer.getvalue()).decode("utf-8")
-    return f"data:image/jpeg;base64,{encoded}"
-
-def parse_json_response(text: str) -> dict[str, Any]:
-    """Parse model JSON, tolerating accidental markdown fences."""
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.split("\n", 1)[-1]
-        if cleaned.endswith("```"):
-            cleaned = cleaned[:-3]
-    start, end = cleaned.find("{"), cleaned.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("The AI did not return the expected structured result.")
-    return json.loads(cleaned[start:end + 1])
-
-def analyse_image(client: Groq, image: Image.Image, language: str) -> dict[str, Any]:
-    data_url = image_to_data_url(image)
-    prompt = (
-        f"Analyse this uploaded plant/crop image. Write all farmer-facing text "
-        f"values and list items in {language}. Keep JSON keys exactly as specified. "
-        "If evidence is insufficient, state uncertainty."
-    )
-    response = client.chat.completions.create(
-        model=get_secret("GROQ_VISION_MODEL", DEFAULT_VISION_MODEL),
-        messages=[
-            {"role": "system", "content": SYSTEM_ANALYSIS},
-            {"role": "user", "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": data_url}},
-            ]},
-        ],
-        temperature=0.2,
-        max_completion_tokens=1800,
-    )
-    content = response.choices[0].message.content or ""
-    result = parse_json_response(content)
-    # Enforce no unsupported numeric confidence display.
-    result["confidence"] = None
-    return result
-
-def chat_reply(client: Groq, question: str, language: str) -> str:
-    assessment = st.session_state.get("assessment")
-    context = json.dumps(assessment, ensure_ascii=False) if assessment else "No image assessment yet."
-    history = st.session_state.get("chat_history", [])
-    messages = [
-        {"role": "system", "content": SYSTEM_CHAT + f"\nReply language: {language}."},
-        {"role": "system", "content": "Current image assessment (unverified): " + context},
-    ]
-    messages.extend(history[-10:])
-    messages.append({"role": "user", "content": question})
-    response = client.chat.completions.create(
-        model=get_secret("GROQ_CHAT_MODEL", DEFAULT_CHAT_MODEL),
-        messages=messages,
-        temperature=0.35,
-        max_completion_tokens=900,
-    )
-    answer = response.choices[0].message.content or "Sorry, I could not prepare a response."
-    history.extend([{"role": "user", "content": question}, {"role": "assistant", "content": answer}])
-    st.session_state.chat_history = history[-20:]
-    return answer
-
-def show_list(title: str, values: Any, empty_text: str = "Not enough information from this image.") -> None:
-    st.markdown(f"#### {title}")
-    if isinstance(values, list) and values:
-        for item in values:
-            st.markdown(f"- {item}")
-    elif isinstance(values, str) and values.strip():
-        st.write(values)
-    else:
-        st.caption(empty_text)
-
-st.set_page_config(page_title=APP_TITLE, page_icon="🌱", layout="wide")
-st.markdown("""
-<style>
-:root { --green: #167447; }
-.stApp { background: #f7fbf7; }
-[data-testid="stHeader"] { background: rgba(247,251,247,.92); }
-.hero { background: linear-gradient(120deg,#e3f4e8,#f5fbf4); padding: 1.25rem 1.5rem;
-        border: 1px solid #cfe7d4; border-radius: 18px; margin-bottom: 1rem; }
-.hero h1 { color: #145b38; margin: 0; }
-.hero p { color: #355c45; margin: .35rem 0 0; }
-div.stButton > button[kind="primary"] { background: #167447; border-color: #167447; }
-div.stButton > button { border-radius: 10px; min-height: 2.8rem; }
-.small-note { color: #53665a; font-size: .9rem; }
-</style>
-""", unsafe_allow_html=True)
-
+# ---------------------------- Styling -----------------------
 st.markdown(
-    '<div class="hero"><h1>🌱 CropSaathi AI</h1>'
-    '<p>Your crop image screening and farming guidance assistant — built for Pakistan.</p></div>',
+    """
+    <style>
+    :root {
+        --ink: #183326;
+        --green: #176B45;
+        --green-dark: #0D4B31;
+        --green-soft: #E6F4E9;
+        --mint: #F3FAF4;
+        --gold: #E8B84A;
+        --line: #C9DDCE;
+    }
+
+    .stApp {
+        background:
+            radial-gradient(circle at 5% 0%, rgba(214,241,220,.75), transparent 30%),
+            linear-gradient(145deg, #F6FBF7 0%, #EDF6EF 55%, #F8FBF8 100%);
+        color: var(--ink);
+    }
+
+    /* Keep all normal text readable on the light background */
+    .stApp, .stApp p, .stApp li, .stApp label,
+    .stApp [data-testid="stMarkdownContainer"] {
+        color: var(--ink);
+    }
+
+    h1, h2, h3, h4, h5 {
+        color: #10452D !important;
+        letter-spacing: -0.025em;
+    }
+
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #E3F2E7 0%, #D8EBDD 100%);
+        border-right: 1px solid #BED8C5;
+    }
+    [data-testid="stSidebar"] * {
+        color: #183B29;
+    }
+
+    .hero {
+        background: linear-gradient(120deg, #0D4B31 0%, #167447 58%, #258A58 100%);
+        color: #FFFFFF !important;
+        padding: 1.7rem 1.8rem;
+        border-radius: 22px;
+        border: 1px solid rgba(255,255,255,.24);
+        box-shadow: 0 12px 0 #0A3D28, 0 18px 28px rgba(16,70,43,.18);
+        margin: .25rem 0 1.35rem 0;
+    }
+    .hero h1, .hero h2, .hero p, .hero span {
+        color: #FFFFFF !important;
+    }
+    .hero h1 {
+        margin: 0 0 .35rem 0;
+        font-size: clamp(1.8rem, 4vw, 2.65rem);
+        font-weight: 850;
+    }
+    .hero p { margin: 0; opacity: .96; font-size: 1.02rem; }
+
+    .section-card {
+        background: rgba(255,255,255,.92);
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        padding: 1.05rem 1.2rem;
+        box-shadow: 0 5px 0 #D7E7DA, 0 10px 22px rgba(25,70,43,.07);
+        margin: .4rem 0 1rem 0;
+    }
+    .mini-label {
+        color: #42634E !important;
+        font-size: .82rem;
+        font-weight: 750;
+        text-transform: uppercase;
+        letter-spacing: .08em;
+    }
+    .pill {
+        display: inline-block;
+        padding: .28rem .7rem;
+        border-radius: 999px;
+        background: #E2F3E6;
+        color: #145B38 !important;
+        border: 1px solid #BBDCC4;
+        font-weight: 700;
+        font-size: .82rem;
+    }
+
+    /* High-contrast form controls */
+    .stTextInput input, .stTextArea textarea, .stSelectbox div[data-baseweb="select"] > div {
+        background: #FFFFFF !important;
+        color: #183326 !important;
+        border: 1px solid #9DBFA7 !important;
+        border-radius: 11px !important;
+    }
+    .stTextInput input::placeholder, .stTextArea textarea::placeholder {
+        color: #63786A !important;
+        opacity: 1 !important;
+    }
+    [data-testid="stFileUploader"] {
+        background: #FFFFFF;
+        border: 1.5px dashed #7EAE8C;
+        border-radius: 16px;
+        padding: .55rem;
+    }
+    [data-testid="stFileUploader"] * { color: #244A32 !important; }
+
+    /* Raised 3D buttons */
+    div.stButton > button, div.stDownloadButton > button,
+    [data-testid="stFormSubmitButton"] > button {
+        background: linear-gradient(180deg, #258A58 0%, #176B45 100%) !important;
+        color: #FFFFFF !important;
+        border: 1px solid #0E5637 !important;
+        border-radius: 13px !important;
+        font-weight: 800 !important;
+        min-height: 2.85rem;
+        padding: .55rem 1.15rem !important;
+        box-shadow: 0 5px 0 #0A432B, 0 8px 14px rgba(13,75,49,.18) !important;
+        transition: transform .12s ease, box-shadow .12s ease, filter .12s ease;
+    }
+    div.stButton > button:hover, div.stDownloadButton > button:hover,
+    [data-testid="stFormSubmitButton"] > button:hover {
+        filter: brightness(1.08);
+        transform: translateY(-2px);
+        box-shadow: 0 7px 0 #0A432B, 0 11px 18px rgba(13,75,49,.2) !important;
+    }
+    div.stButton > button:active, div.stDownloadButton > button:active,
+    [data-testid="stFormSubmitButton"] > button:active {
+        transform: translateY(3px);
+        box-shadow: 0 2px 0 #0A432B !important;
+    }
+
+    button[data-baseweb="tab"] {
+        color: #315840 !important;
+        font-weight: 750 !important;
+    }
+    button[data-baseweb="tab"][aria-selected="true"] {
+        color: #0D5937 !important;
+        border-bottom-color: #167447 !important;
+    }
+
+    [data-testid="stMetric"] {
+        background: #FFFFFF;
+        border: 1px solid #C9DDCE;
+        border-radius: 15px;
+        padding: .8rem 1rem;
+        box-shadow: 0 4px 0 #DCEADF;
+    }
+    [data-testid="stMetricLabel"] { color: #496653 !important; }
+    [data-testid="stMetricValue"] { color: #10452D !important; }
+
+    [data-testid="stChatMessage"] {
+        background: #FFFFFF;
+        border: 1px solid #D0E2D4;
+        border-radius: 15px;
+        color: #183326 !important;
+    }
+    .stAlert { border-radius: 13px; }
+
+    .footer-note {
+        color: #536D5C !important;
+        font-size: .84rem;
+        text-align: center;
+        padding: 1.2rem 0 .3rem 0;
+    }
+    </style>
+    """,
     unsafe_allow_html=True,
 )
 
+# ---------------------------- Helpers -----------------------
+def get_setting(name: str, default: str = "") -> str:
+    """Read Streamlit secrets first, then environment variables."""
+    try:
+        value = st.secrets.get(name, None)
+    except Exception:
+        value = None
+    return str(value or os.getenv(name, default) or default).strip()
+
+
+def get_api_key() -> str:
+    return get_setting("GROQ_API_KEY")
+
+
+def get_client() -> Groq:
+    key = get_api_key()
+    if not key:
+        raise RuntimeError(
+            "GROQ_API_KEY is missing. Add it to .streamlit/secrets.toml "
+            "or Streamlit Cloud → App settings → Secrets."
+        )
+    return Groq(api_key=key)
+
+
+def image_to_data_url(uploaded_file, max_side: int = 1600) -> str:
+    """Validate, orient, resize and JPEG-encode an uploaded image."""
+    image = Image.open(uploaded_file)
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    image.thumbnail((max_side, max_side))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=88, optimize=True)
+    encoded = base64.b64encode(buffer.getvalue()).decode("utf-8")
+    return f"data:image/jpeg;base64,{encoded}"
+
+
+def safe_json_loads(raw: str) -> Dict[str, Any]:
+    """Parse model JSON, including JSON wrapped in Markdown fences."""
+    cleaned = (raw or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:].strip()
+    try:
+        value = json.loads(cleaned)
+        return value if isinstance(value, dict) else {"summary": raw}
+    except Exception:
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        if start >= 0 and end > start:
+            try:
+                value = json.loads(cleaned[start:end + 1])
+                return value if isinstance(value, dict) else {"summary": raw}
+            except Exception:
+                pass
+    return {"summary": raw}
+
+
+def as_text(value: Any, fallback: str = "Not clearly determined from the image.") -> str:
+    if value is None or value == "":
+        return fallback
+    if isinstance(value, list):
+        return "\n".join(f"• {item}" for item in value)
+    if isinstance(value, dict):
+        return "\n".join(f"**{k}:** {v}" for k, v in value.items())
+    return str(value)
+
+
+def run_crop_analysis(image_data_url: str, language: str, crop_hint: str, location: str) -> Dict[str, Any]:
+    client = get_client()
+    vision_model = get_setting("GROQ_VISION_MODEL", DEFAULT_VISION_MODEL)
+
+    language_instruction = {
+        "English": "Write the complete response in clear, simple English.",
+        "اردو": "جواب آسان اور واضح اردو میں دیں۔",
+        "Roman Urdu": "Jawab asaan aur wazeh Roman Urdu mein dein.",
+    }.get(language, "Write in simple English.")
+
+    prompt = f"""
+You are CropSaathi AI, a cautious crop-health screening assistant for farmers,
+especially smallholder farmers in Pakistan.
+
+{language_instruction}
+Possible crop supplied by user: {crop_hint or "Not specified"}.
+Location supplied by user: {location or "Not specified"}.
+
+Inspect the uploaded plant/leaf image. Do not claim certainty when the image is
+unclear. This is a preliminary visual screening, not a laboratory diagnosis.
+Consider disease, pest, nutrient deficiency, water stress, heat, spray injury,
+and normal ageing as possible explanations.
+
+Return ONLY a valid JSON object with these keys:
+{{
+ "crop": "likely crop or Unknown",
+ "issue": "most likely issue or No clear issue",
+ "observations": ["visible evidence only"],
+ "possible_causes": ["ranked possibilities, with uncertainty"],
+ "confidence_level": "Low, Medium, or High (qualitative only)",
+ "immediate_steps": ["safe practical steps"],
+ "management_options": ["integrated crop management options; no unsupported chemical dose"],
+ "prevention": ["preventive practices"],
+ "safety": ["handling and food safety precautions"],
+ "when_to_seek_help": "when and where to consult an agriculture officer",
+ "image_quality": "brief comment on image clarity",
+ "limitations": "what cannot be confirmed from this image"
+}}
+
+Important safeguards:
+- Never invent a pesticide brand, exact pesticide dose, or spray schedule.
+- Do not recommend mixing chemicals.
+- Prefer non-chemical and integrated pest management steps first.
+- If recommending any pesticide category, tell the user to follow the locally
+  registered product label and consult a qualified local agriculture officer.
+- Do not state a numeric probability or calibrated confidence percentage.
+- If the image does not show enough detail, clearly say so and request a closer,
+  well-lit photo of both leaf surfaces and the whole plant.
+"""
+
+    response = client.chat.completions.create(
+        model=vision_model,
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": image_data_url}},
+                ],
+            }
+        ],
+        temperature=0.2,
+        max_completion_tokens=1800,
+        response_format={"type": "json_object"},
+    )
+    raw = response.choices[0].message.content or "{}"
+    result = safe_json_loads(raw)
+    result["_model"] = vision_model
+    return result
+
+
+def run_farmer_chat(question: str, language: str, assessment: Dict[str, Any] | None) -> str:
+    client = get_client()
+    chat_model = get_setting("GROQ_CHAT_MODEL", DEFAULT_CHAT_MODEL)
+
+    language_instruction = {
+        "English": "Answer in simple, practical English.",
+        "اردو": "آسان اور عملی اردو میں جواب دیں۔",
+        "Roman Urdu": "Asaan aur amli Roman Urdu mein jawab dein.",
+    }.get(language, "Answer in simple English.")
+
+    context = ""
+    if assessment:
+        compact = {k: v for k, v in assessment.items() if not k.startswith("_")}
+        context = "\nCurrent crop image assessment (preliminary):\n" + json.dumps(
+            compact, ensure_ascii=False
+        )[:7000]
+
+    system_prompt = f"""
+You are CropSaathi AI, a friendly agricultural information assistant for farmers.
+{language_instruction}
+Give practical, clearly structured and cautious guidance suitable for Pakistan.
+Ask for crop, location, crop stage, symptoms and duration if essential details are missing.
+Do not pretend to be a local agriculture officer or laboratory.
+Do not invent pesticide brands, application rates, or registration status.
+Never advise mixing pesticides. For chemical use, direct the farmer to the
+locally registered product label and a qualified agriculture extension officer.
+Distinguish likely causes from confirmed diagnosis.
+{context}
+"""
+    history = st.session_state.get("chat_history", [])[-8:]
+    messages = [{"role": "system", "content": system_prompt}]
+    messages.extend(history)
+    messages.append({"role": "user", "content": question})
+
+    response = client.chat.completions.create(
+        model=chat_model,
+        messages=messages,
+        max_completion_tokens=1800,
+    )
+    return response.choices[0].message.content or "Sorry, I could not generate a response."
+
+
+def render_assessment(data: Dict[str, Any]) -> None:
+    st.markdown("### 🌿 Crop health screening")
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        st.markdown('<div class="mini-label">Likely crop</div>', unsafe_allow_html=True)
+        st.markdown(f"**{as_text(data.get('crop'))}**")
+        st.markdown("</div>", unsafe_allow_html=True)
+    with c2:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        st.markdown('<div class="mini-label">Possible issue</div>', unsafe_allow_html=True)
+        st.markdown(f"**{as_text(data.get('issue'))}**")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    st.info(
+        "Preliminary visual screening only. A photo cannot confirm a diagnosis "
+        "or replace local field inspection."
+    )
+
+    sections = [
+        ("What is visible", "observations"),
+        ("Possible causes", "possible_causes"),
+        ("Safe immediate steps", "immediate_steps"),
+        ("Management options", "management_options"),
+        ("Prevention", "prevention"),
+        ("Safety precautions", "safety"),
+    ]
+    for heading, key in sections:
+        value = data.get(key)
+        if value:
+            with st.expander(heading, expanded=(key in ("observations", "immediate_steps"))):
+                st.markdown(as_text(value))
+
+    st.markdown("**Qualitative confidence:** " + as_text(data.get("confidence_level"), "Low"))
+    st.markdown("**When to seek local help:** " + as_text(data.get("when_to_seek_help")))
+    st.markdown("**Image quality:** " + as_text(data.get("image_quality")))
+    st.caption("Limitations: " + as_text(data.get("limitations")))
+    st.caption("Model used: " + str(data.get("_model", DEFAULT_VISION_MODEL)))
+
+
+# ---------------------------- Header ------------------------
+st.markdown(
+    """
+    <div class="hero">
+      <div class="mini-label" style="color:#D8F3DF !important;">SMART FARMING • SIMPLE GUIDANCE</div>
+      <h1>🌱 CropSaathi AI</h1>
+      <p>Your crop-health companion — upload a leaf photo, understand possible issues,
+      and explore safer next steps.</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# ---------------------------- Sidebar -----------------------
 with st.sidebar:
-    st.header("Settings")
-    language_label = st.selectbox("Response language / جواب کی زبان", list(LANGUAGES))
-    language = LANGUAGES[language_label]
-    st.caption("Choose the language for image findings and chat replies.")
+    st.markdown("## 🌾 CropSaathi")
+    st.markdown('<span class="pill">Farmer support assistant</span>', unsafe_allow_html=True)
+    language = st.selectbox("Response language", ["English", "اردو", "Roman Urdu"])
     st.divider()
-    st.markdown("**About CropSaathi AI**")
-    st.caption("AI-generated results are preliminary screening guidance, not a confirmed diagnosis.")
-    st.caption("Uploaded images and chat are kept in this browser session only; no app database is used.")
-    st.caption("Model availability and free-tier limits are controlled by Groq and may change.")
+    st.markdown("**AI model settings**")
+    st.caption(f"Vision: {get_setting('GROQ_VISION_MODEL', DEFAULT_VISION_MODEL)}")
+    st.caption(f"Chat: {get_setting('GROQ_CHAT_MODEL', DEFAULT_CHAT_MODEL)}")
+    st.divider()
+    st.markdown("**Quick tips**")
+    st.write("• Photograph leaves in daylight.")
+    st.write("• Include both healthy and affected leaves.")
+    st.write("• Avoid blurry or distant photos.")
+    st.write("• Share your district and crop stage for better guidance.")
+    st.divider()
+    if st.button("🧹 Clear chat", use_container_width=True):
+        st.session_state.chat_history = []
+        st.rerun()
 
-client = get_client()
-if client is None:
-    st.warning("Groq API key is not configured. Add GROQ_API_KEY to `.streamlit/secrets.toml` or your environment, then restart the app.")
-    st.code('GROQ_API_KEY = "gsk_your_key_here"', language="toml")
+if "assessment" not in st.session_state:
+    st.session_state.assessment = None
+if "chat_history" not in st.session_state:
+    st.session_state.chat_history = []
 
-tab_scan, tab_chat, tab_help = st.tabs(["📷 Scan a crop", "💬 Ask CropSaathi", "ℹ️ How to use"])
+# ---------------------------- Main tabs ---------------------
+tab_scan, tab_chat, tab_guide = st.tabs(
+    ["📷 Scan a crop", "💬 Ask CropSaathi", "📘 How to use"]
+)
 
 with tab_scan:
-    st.subheader("Upload a clear photo of the affected leaf")
-    uploaded = st.file_uploader("Choose a crop / leaf image", type=["jpg", "jpeg", "png"],
-                                help="Use a close, well-lit photo. Include the whole leaf and affected area.")
-    if uploaded:
-        if uploaded.size > MAX_IMAGE_MB * 1024 * 1024:
-            st.error(f"Image is too large. Please upload an image smaller than {MAX_IMAGE_MB} MB.")
-            st.stop()
+    st.markdown("## Check a crop leaf")
+    st.write("Upload a clear photo. CropSaathi will identify visible symptoms and suggest cautious next steps.")
+    left, right = st.columns([1.05, 0.95], gap="large")
+
+    with left:
+        uploaded = st.file_uploader(
+            "Upload crop or leaf photograph",
+            type=["jpg", "jpeg", "png"],
+            help="JPG or PNG. Keep the image below 8 MB for a smoother upload.",
+        )
+        crop_hint = st.text_input("Crop name (optional)", placeholder="e.g. cotton, wheat, tomato, mango")
+        location = st.text_input("Your location (optional)", placeholder="e.g. Hyderabad, Sindh")
+        if uploaded is not None:
+            if uploaded.size > 8 * 1024 * 1024:
+                st.error("This image is larger than 8 MB. Please resize it and upload again.")
+                uploaded = None
+            else:
+                try:
+                    preview = Image.open(uploaded)
+                    st.image(preview, caption="Uploaded crop photograph", use_container_width=True)
+                except Exception:
+                    st.error("The uploaded file is not a valid image. Please try another JPG or PNG.")
+
+        analyse = st.button("🔍 Analyse crop image", type="primary", use_container_width=True, disabled=(uploaded is None))
+
+    with right:
+        st.markdown(
+            """
+            <div class="section-card">
+              <div class="mini-label">What you will receive</div>
+              <h3>🌿 Practical crop guidance</h3>
+              <p>• Likely crop and visible symptoms</p>
+              <p>• Possible causes to consider</p>
+              <p>• Immediate, safer management steps</p>
+              <p>• Prevention and when to seek expert help</p>
+              <hr style="border-color:#D7E7DA;">
+              <p><b>Important:</b> AI screening is not a confirmed diagnosis.
+              A local agriculture officer can inspect the crop and advise on
+              locally registered treatments.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    if analyse and uploaded is not None:
         try:
-            image = Image.open(uploaded)
-            image.verify()
-            uploaded.seek(0)
-            image = Image.open(uploaded).convert("RGB")
-            st.image(image, caption="Uploaded crop image", use_container_width=True)
-            st.session_state.current_image = image
-        except (UnidentifiedImageError, OSError, ValueError):
-            st.error("This image could not be opened. Please try a valid JPG or PNG file.")
-            st.session_state.pop("current_image", None)
-    else:
-        st.session_state.pop("current_image", None)
-
-    if st.button("🔍 Analyse Image", type="primary", disabled=(client is None or "current_image" not in st.session_state)):
-        with st.spinner("CropSaathi AI is examining visible symptoms..."):
-            try:
-                result = analyse_image(client, st.session_state.current_image, language)
+            with st.spinner("CropSaathi is examining the image..."):
+                uploaded.seek(0)
+                image_data_url = image_to_data_url(uploaded)
+                result = run_crop_analysis(image_data_url, language, crop_hint, location)
                 st.session_state.assessment = result
-                st.session_state.chat_history = []
-                st.success("Image screening completed. Review the uncertainty and safety notes below.")
-            except Exception as exc:
-                st.error("Image analysis could not be completed.")
-                st.caption(f"Technical detail: {type(exc).__name__}: {exc}")
-                st.info("Check your API key, model availability, internet connection, image size, and Groq account limits.")
+            st.success("Image screening completed.")
+        except Exception as exc:
+            st.error("Crop analysis could not be completed.")
+            st.code(str(exc))
+            st.caption(
+                "Check that your Groq API key is valid, both model IDs are available "
+                "to your account, and your internet connection is working."
+            )
 
-    result = st.session_state.get("assessment")
-    if result:
-        st.divider()
-        st.subheader("🌿 Crop assessment")
-        left, right = st.columns(2)
-        with left:
-            st.metric("Possible crop", result.get("crop", "Unknown"))
-            st.metric("Possible issue", result.get("possible_disease", "Not identified"))
-        with right:
-            st.metric("Image quality", result.get("image_quality", "Not assessed"))
-            st.metric("Evidence support", result.get("crop_support", "Not assessed"))
-        st.info("This is a preliminary AI assessment, not a laboratory or field-confirmed diagnosis. No calibrated confidence score is available, so none is shown.")
-        st.markdown(f"**Assessment type:** {result.get('assessment', 'Unclear')}")
-        st.markdown(f"**What the AI observed:** {result.get('explanation', 'No explanation returned.')}")
-        show_list("Visible symptoms", result.get("observations"))
-        show_list("Possible causes / contributing conditions", result.get("possible_causes"))
-        show_list("Other possible explanations", result.get("other_explanations"))
-        st.markdown(f"**Possible crop impact:** {result.get('crop_impact', 'Not established.')}")
-        show_list("Immediate low-risk steps", result.get("immediate_steps"))
-        show_list("Management approaches (not a confirmed prescription)", result.get("management_options"))
-        show_list("Prevention and crop care", result.get("prevention"))
-        show_list("When to contact an expert", result.get("when_to_escalate"))
-        show_list("Limitations", result.get("limitations"))
-        st.warning("Chemical safety: Do not spray based only on this AI result. No pesticide or dosage is prescribed. Confirm the problem with your local agriculture extension office or a qualified agronomist and follow current Pakistan-approved product labels.")
-        if result.get("chemical_safety"):
-            st.caption(result["chemical_safety"])
+    if st.session_state.assessment:
+        render_assessment(st.session_state.assessment)
 
 with tab_chat:
-    st.subheader("Ask a follow-up question")
-    if not client:
-        st.info("Configure your Groq API key to enable the agricultural chat assistant.")
-    if not st.session_state.get("assessment"):
-        st.caption("For image-specific questions, scan a crop image first. You can still ask general crop-care questions.")
-    for message in st.session_state.get("chat_history", []):
-        with st.chat_message(message["role"]):
-            st.markdown(message["content"])
-    question = st.chat_input("Ask about symptoms, causes, prevention or next steps...")
-    if question and client:
+    st.markdown("## Ask an agriculture question")
+    st.write("Ask about crop care, symptoms, irrigation, soil health, pests, or safe farm practices.")
+    if st.session_state.assessment:
+        st.success("Your latest crop image screening is available as context for this chat.")
+
+    for item in st.session_state.chat_history:
+        with st.chat_message(item["role"]):
+            st.markdown(item["content"])
+
+    question = st.chat_input("Type your question here...")
+    if question:
+        st.session_state.chat_history.append({"role": "user", "content": question})
         with st.chat_message("user"):
             st.markdown(question)
         with st.chat_message("assistant"):
-            with st.spinner("Preparing a careful answer..."):
+            with st.spinner("Preparing practical guidance..."):
                 try:
-                    answer = chat_reply(client, question, language)
+                    answer = run_farmer_chat(question, language, st.session_state.assessment)
                     st.markdown(answer)
+                    st.session_state.chat_history.append({"role": "assistant", "content": answer})
                 except Exception as exc:
-                    st.error(f"Chat request failed: {type(exc).__name__}: {exc}")
-                    st.caption("Check the API key, selected model, internet connection and Groq rate limits.")
+                    error_message = f"Sorry, I could not answer just now. Technical detail: {exc}"
+                    st.error(error_message)
+                    # Keep the user's question in history; do not store a fake assistant answer.
 
-with tab_help:
-    st.subheader("How to get a useful result")
-    st.markdown("""
-1. Photograph one affected leaf in natural daylight.
-2. Keep the camera close enough to show spots, edges and discolouration.
-3. Upload JPG, JPEG or PNG (maximum 8 MB).
-4. Select **Analyse Image** and review the observations and limitations.
-5. Ask follow-up questions in the chat tab.
+with tab_guide:
+    st.markdown("## How to get a useful result")
+    st.markdown(
+        """
+        1. Select your preferred response language from the sidebar.
+        2. Open **Scan a crop** and upload a clear JPG or PNG photo.
+        3. Enter the crop name and district if known.
+        4. Select **Analyse crop image** and review the preliminary screening.
+        5. Open **Ask CropSaathi** to ask follow-up questions.
 
-**For a better field assessment:** tell the assistant the crop variety, district, plant age,
-how quickly symptoms spread, recent rain/irrigation, and whether insects are visible.
-Do not apply pesticides based only on an AI suggestion.
-""")
-    st.subheader("Known limitations")
-    st.markdown("""
-- One photo may not distinguish disease from nutrient deficiency, pest damage, chemical injury or weather stress.
-- The model may miss mixed infections, early symptoms or regional crop varieties.
-- Numeric confidence is intentionally not displayed because the model does not provide a calibrated diagnostic probability.
-- The application does not verify pesticide registrations or provide chemical dosages.
-- Groq model names, image limits, free usage quotas and availability can change.
-""")
+        ### Photographing tips
+        - Take the picture in natural daylight.
+        - Focus closely on the affected leaf.
+        - Include the underside of the leaf if pests are suspected.
+        - If possible, upload separate photos of the whole plant and affected area.
 
-st.divider()
-st.markdown('<p class="small-note">CropSaathi AI • Preliminary decision support only • For serious or spreading crop damage, contact a qualified local agricultural expert.</p>', unsafe_allow_html=True)
+        ### Responsible use
+        CropSaathi AI provides preliminary information, not a laboratory diagnosis.
+        Do not apply pesticides based only on an AI response. Follow the locally
+        registered product label and consult a qualified agriculture extension
+        officer before chemical treatment.
+        """
+    )
+
+st.markdown(
+    '<div class="footer-note">CropSaathi AI • Built to support informed, safer farming decisions • '
+    'AI-generated guidance should be verified locally.</div>',
+    unsafe_allow_html=True,
+)
+'''
+app_path = out_dir / "app.py"
+app_path.write_text(app_code, encoding="utf-8")
+py_compile.compile(str(app_path), doraise=True)
+
+# Also provide a standalone copy in /mnt/data for easy download.
+standalone_path = Path("/mnt/data/CropSaathi_app.py")
+standalone_path.write_text(app_code, encoding="utf-8")
+py_compile.compile(str(standalone_path), doraise=True)
+
+# Update/create matching requirements file.
+requirements = "streamlit>=1.36.0\ngroq>=0.11.0\nPillow>=10.0.0\n"
+(out_dir / "requirements.txt").write_text(requirements, encoding="utf-8")
+
+print("Created and syntax-checked:")
+print(app_path)
+print(standalone_path)
+print(out_dir / "requirements.txt")
