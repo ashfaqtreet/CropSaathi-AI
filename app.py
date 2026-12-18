@@ -27,39 +27,46 @@ st.markdown(
     """
     <style>
     :root {
-        --ink: #183326;
-        --green: #176B45;
+        --ink: #F2F8F4;
+        --green: #4CC585;
         --green-dark: #0D4B31;
-        --green-soft: #E6F4E9;
-        --mint: #F3FAF4;
+        --green-soft: #1B4630;
+        --mint: #12301F;
         --gold: #E8B84A;
-        --line: #C9DDCE;
+        --line: #2F5A43;
     }
 
     .stApp {
         background:
-            radial-gradient(circle at 5% 0%, rgba(214,241,220,.75), transparent 30%),
-            linear-gradient(145deg, #F6FBF7 0%, #EDF6EF 55%, #F8FBF8 100%);
+            radial-gradient(circle at 5% 0%, rgba(40,120,80,.35), transparent 32%),
+            linear-gradient(145deg, #0A1A12 0%, #0F2A1D 55%, #0B1D14 100%);
+        color: var(--ink);
+    }
+    [data-testid="stHeader"] { background: transparent; }
+
+    /* All normal text white on the dark background */
+    .stApp, .stApp p, .stApp li, .stApp label, .stApp span,
+    .stApp [data-testid="stMarkdownContainer"],
+    .stApp [data-testid="stMarkdownContainer"] *,
+    .stApp [data-testid="stCaptionContainer"],
+    .stApp [data-testid="stWidgetLabel"] *,
+    .stApp [data-testid="stExpander"] summary *,
+    .stApp [data-testid="stRadio"] * ,
+    .stApp [data-testid="stCheckbox"] * {
         color: var(--ink);
     }
 
-    /* Keep all normal text readable on the light background */
-    .stApp, .stApp p, .stApp li, .stApp label,
-    .stApp [data-testid="stMarkdownContainer"] {
-        color: var(--ink);
-    }
-
-    h1, h2, h3, h4, h5 {
-        color: #10452D !important;
+    h1, h2, h3, h4, h5, h6 {
+        color: #FFFFFF !important;
         letter-spacing: -0.025em;
     }
 
     [data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #E3F2E7 0%, #D8EBDD 100%);
-        border-right: 1px solid #BED8C5;
+        background: linear-gradient(180deg, #0F2A1D 0%, #0B2016 100%);
+        border-right: 1px solid #2F5A43;
     }
     [data-testid="stSidebar"] * {
-        color: #183B29;
+        color: #F2F8F4;
     }
 
     .hero {
@@ -68,7 +75,7 @@ st.markdown(
         padding: 1.7rem 1.8rem;
         border-radius: 22px;
         border: 1px solid rgba(255,255,255,.24);
-        box-shadow: 0 12px 0 #0A3D28, 0 18px 28px rgba(16,70,43,.18);
+        box-shadow: 0 12px 0 #072A1B, 0 18px 28px rgba(0,0,0,.35);
         margin: .25rem 0 1.35rem 0;
     }
     .hero h1, .hero h2, .hero p, .hero span {
@@ -82,15 +89,20 @@ st.markdown(
     .hero p { margin: 0; opacity: .96; font-size: 1.02rem; }
 
     .section-card {
-        background: rgba(255,255,255,.92);
+        background: rgba(255,255,255,.07);
         border: 1px solid var(--line);
         border-radius: 18px;
         padding: 1.05rem 1.2rem;
-        box-shadow: 0 5px 0 #D7E7DA, 0 10px 22px rgba(25,70,43,.07);
+        box-shadow: 0 5px 0 #0A2016, 0 10px 22px rgba(0,0,0,.3);
         margin: .4rem 0 1rem 0;
     }
+    .section-card, .section-card p, .section-card li, .section-card span,
+    .section-card div, .section-card h1, .section-card h2,
+    .section-card h3, .section-card h4 {
+        color: #FFFFFF;
+    }
     .mini-label {
-        color: #42634E !important;
+        color: #BFE3CB !important;
         font-size: .82rem;
         font-weight: 750;
         text-transform: uppercase;
@@ -100,31 +112,37 @@ st.markdown(
         display: inline-block;
         padding: .28rem .7rem;
         border-radius: 999px;
-        background: #E2F3E6;
-        color: #145B38 !important;
-        border: 1px solid #BBDCC4;
+        background: #1E4A32;
+        color: #E4F7EA !important;
+        border: 1px solid #3F7A58;
         font-weight: 700;
         font-size: .82rem;
     }
 
     /* High-contrast form controls */
     .stTextInput input, .stTextArea textarea, .stSelectbox div[data-baseweb="select"] > div {
-        background: #FFFFFF !important;
-        color: #183326 !important;
-        border: 1px solid #9DBFA7 !important;
+        background: #12301F !important;
+        color: #FFFFFF !important;
+        border: 1px solid #4A8A64 !important;
         border-radius: 11px !important;
     }
+    .stSelectbox div[data-baseweb="select"] * { color: #FFFFFF !important; }
     .stTextInput input::placeholder, .stTextArea textarea::placeholder {
-        color: #63786A !important;
+        color: #A9C8B3 !important;
         opacity: 1 !important;
     }
+    [data-baseweb="popover"] li, [data-baseweb="popover"] li * {
+        color: #FFFFFF !important;
+        background: #12301F;
+    }
     [data-testid="stFileUploader"] {
-        background: #FFFFFF;
-        border: 1.5px dashed #7EAE8C;
+        background: #12301F;
+        border: 1.5px dashed #4A8A64;
         border-radius: 16px;
         padding: .55rem;
     }
-    [data-testid="stFileUploader"] * { color: #244A32 !important; }
+    [data-testid="stFileUploader"] * { color: #F2F8F4 !important; }
+    [data-testid="stFileUploader"] button { background: #1E4A32 !important; border: 1px solid #4A8A64 !important; }
 
     /* Raised 3D buttons */
     div.stButton > button, div.stDownloadButton > button,
@@ -136,14 +154,16 @@ st.markdown(
         font-weight: 800 !important;
         min-height: 2.85rem;
         padding: .55rem 1.15rem !important;
-        box-shadow: 0 5px 0 #0A432B, 0 8px 14px rgba(13,75,49,.18) !important;
+        box-shadow: 0 5px 0 #0A432B, 0 8px 14px rgba(0,0,0,.3) !important;
         transition: transform .12s ease, box-shadow .12s ease, filter .12s ease;
     }
+    div.stButton > button *, div.stDownloadButton > button *,
+    [data-testid="stFormSubmitButton"] > button * { color: #FFFFFF !important; }
     div.stButton > button:hover, div.stDownloadButton > button:hover,
     [data-testid="stFormSubmitButton"] > button:hover {
-        filter: brightness(1.08);
+        filter: brightness(1.1);
         transform: translateY(-2px);
-        box-shadow: 0 7px 0 #0A432B, 0 11px 18px rgba(13,75,49,.2) !important;
+        box-shadow: 0 7px 0 #0A432B, 0 11px 18px rgba(0,0,0,.35) !important;
     }
     div.stButton > button:active, div.stDownloadButton > button:active,
     [data-testid="stFormSubmitButton"] > button:active {
@@ -151,35 +171,38 @@ st.markdown(
         box-shadow: 0 2px 0 #0A432B !important;
     }
 
-    button[data-baseweb="tab"] {
-        color: #315840 !important;
+    button[data-baseweb="tab"], button[data-baseweb="tab"] * {
+        color: #D8F3DF !important;
         font-weight: 750 !important;
     }
+    button[data-baseweb="tab"][aria-selected="true"], button[data-baseweb="tab"][aria-selected="true"] * {
+        color: #FFFFFF !important;
+    }
     button[data-baseweb="tab"][aria-selected="true"] {
-        color: #0D5937 !important;
-        border-bottom-color: #167447 !important;
+        border-bottom-color: #4CC585 !important;
     }
 
     [data-testid="stMetric"] {
-        background: #FFFFFF;
-        border: 1px solid #C9DDCE;
+        background: #12301F;
+        border: 1px solid #2F5A43;
         border-radius: 15px;
         padding: .8rem 1rem;
-        box-shadow: 0 4px 0 #DCEADF;
+        box-shadow: 0 4px 0 #0A2016;
     }
-    [data-testid="stMetricLabel"] { color: #496653 !important; }
-    [data-testid="stMetricValue"] { color: #10452D !important; }
+    [data-testid="stMetricLabel"], [data-testid="stMetricLabel"] * { color: #BFE3CB !important; }
+    [data-testid="stMetricValue"], [data-testid="stMetricValue"] * { color: #FFFFFF !important; }
 
     [data-testid="stChatMessage"] {
-        background: #FFFFFF;
-        border: 1px solid #D0E2D4;
+        background: #12301F;
+        border: 1px solid #2F5A43;
         border-radius: 15px;
-        color: #183326 !important;
     }
+    [data-testid="stChatMessage"] * { color: #FFFFFF !important; }
     .stAlert { border-radius: 13px; }
+    .stAlert, .stAlert * { color: #FFFFFF !important; }
 
     .footer-note {
-        color: #536D5C !important;
+        color: #BFE3CB !important;
         font-size: .84rem;
         text-align: center;
         padding: 1.2rem 0 .3rem 0;
@@ -487,7 +510,7 @@ with tab_scan:
               <p>• Possible causes to consider</p>
               <p>• Immediate, safer management steps</p>
               <p>• Prevention and when to seek expert help</p>
-              <hr style="border-color:#D7E7DA;">
+              <hr style="border-color:#2F5A43;">
               <p><b>Important:</b> AI screening is not a confirmed diagnosis.
               A local agriculture officer can inspect the crop and advise on
               locally registered treatments.</p>
