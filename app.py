@@ -14,6 +14,9 @@ from PIL import Image, ImageOps
 APP_TITLE = "CropSaathi AI"
 DEFAULT_VISION_MODEL = "qwen/qwen3.8-27b"
 DEFAULT_CHAT_MODEL = "openai/gpt-oss-120b"
+# Groq on_demand tier limits output to 1000 tokens/min for some models, so keep replies short.
+DEFAULT_VISION_MAX_TOKENS = 700
+DEFAULT_CHAT_MAX_TOKENS = 700
 
 st.set_page_config(
     page_title=APP_TITLE,
@@ -278,6 +281,13 @@ def as_text(value: Any, fallback: str = "Not clearly determined from the image."
     return str(value)
 
 
+def _max_tokens(name: str, default: int) -> int:
+    try:
+        return max(200, int(get_setting(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
 def run_crop_analysis(image_data_url: str, language: str, crop_hint: str, location: str) -> Dict[str, Any]:
     client = get_client()
     vision_model = get_setting("GROQ_VISION_MODEL", DEFAULT_VISION_MODEL)
@@ -317,6 +327,9 @@ Return ONLY a valid JSON object with these keys:
  "limitations": "what cannot be confirmed from this image"
 }}
 
+Keep the answer SHORT: at most 3 items per list, each item under 20 words,
+and every text field under 30 words.
+
 Important safeguards:
 - Never invent a pesticide brand, exact pesticide dose, or spray schedule.
 - Do not recommend mixing chemicals.
@@ -340,7 +353,7 @@ Important safeguards:
             }
         ],
         temperature=0.2,
-        max_completion_tokens=1800,
+        max_completion_tokens=_max_tokens("GROQ_VISION_MAX_TOKENS", DEFAULT_VISION_MAX_TOKENS),
         response_format={"type": "json_object"},
     )
     raw = response.choices[0].message.content or "{}"
@@ -376,6 +389,7 @@ Do not invent pesticide brands, application rates, or registration status.
 Never advise mixing pesticides. For chemical use, direct the farmer to the
 locally registered product label and a qualified agriculture extension officer.
 Distinguish likely causes from confirmed diagnosis.
+Keep answers brief (under 150 words) unless the farmer asks for more detail.
 {context}
 """
     history = st.session_state.get("chat_history", [])[-8:]
@@ -386,7 +400,7 @@ Distinguish likely causes from confirmed diagnosis.
     response = client.chat.completions.create(
         model=chat_model,
         messages=messages,
-        max_completion_tokens=1800,
+        max_completion_tokens=_max_tokens("GROQ_CHAT_MAX_TOKENS", DEFAULT_CHAT_MAX_TOKENS),
     )
     return response.choices[0].message.content or "Sorry, I could not generate a response."
 
