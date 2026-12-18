@@ -578,7 +578,6 @@ st.markdown(
 '''
 app_path = out_dir / "app.py"
 app_path.write_text(app_code, encoding="utf-8")
-py_compile.compile(str(app_path), doraise=True)
 
 # Also provide a standalone copy in /mnt/data for easy download.
 standalone_path = Path("/mnt/data/CropSaathi_app.py")
